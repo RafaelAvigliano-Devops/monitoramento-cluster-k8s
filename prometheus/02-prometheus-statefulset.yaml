@@ -1,0 +1,122 @@
+# Arquivo: 02-prometheus-statefulset.yaml
+# Propósito: Deployment do Prometheus como StatefulSet para 500+ hosts
+# StatefulSet garante identidade de rede estável e armazenamento persistente
+# Configurado com recursos adequados para alto volume de métricas
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: prometheus
+  namespace: monitoring
+  labels:
+    app: prometheus
+    component: server
+spec:
+  # ServiceName refere-se ao headless service para identidade DNS estável
+  serviceName: prometheus
+  # Réplicas: Para 500+ hosts, considere sharding (múltiplos Prometheus)
+  # Comece com 1 e use Prometheus Operator ou Thanos para escala horizontal
+  replicas: 1
+  selector:
+    matchLabels:
+      app: prometheus
+      component: server
+  template:
+    metadata:
+      labels:
+        app: prometheus
+        component: server
+      annotations:
+        # Configuração para prometheus-operator ou sidecar de configuração
+        prometheus.io/scrape: "false"
+    spec:
+      # ServiceAccount para permissões RBAC
+      serviceAccountName: prometheus
+      # Security context para rodar como usuário não-root
+      securityContext:
+        runAsUser: 65534  # nobody user
+        fsGroup: 65534
+      # Tolerâncias para agendar em nodes com taints (opcional)
+      # tolerations:
+      #   - key: "monitoring"
+      #     operator: "Equal"
+      #     value: "true"
+      #     effect: "NoSchedule"
+      # Node selector para agendar em nodes específicos (opcional)
+      # nodeSelector:
+      #   role: monitoring
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v2.48.1  # Use uma versão estável específica
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 9090
+              protocol: TCP
+              name: http
+          # Argumentos de inicialização do Prometheus
+          args:
+            - '--config.file=/etc/prometheus/prometheus.yml'
+            - '--storage.tsdb.path=/prometheus'
+            # Retenção de dados: 30 dias (ajuste conforme necessidade e storage)
+            - '--storage.tsdb.retention.time=30d'
+            # Tamanho máximo do bloco de storage (importante para 500+ hosts)
+            - '--storage.tsdb.retention.size=500GB'
+            # Web listen address
+            - '--web.listen-address=:9090'
+            # Habilita funcionalidades administrativas (deletar series, etc.)
+            - '--web.enable-lifecycle'
+            # Habilita API de admin para gerenciamento de snapshots
+            - '--web.enable-admin-api'
+            # Configuração de URL externa (para alertmanager callbacks)
+            - '--web.external-url=http://prometheus.monitoring.svc:9090'
+          # Limites de recursos para 500+ hosts (ajuste conforme testes)
+          resources:
+            requests:
+              # CPU reservado - Prometheus é intensivo em CPU para 500+ hosts
+              cpu: "4"
+              # Memória - essencial para armazenar blocos de métricas em memória
+              memory: "16Gi"
+            limits:
+              cpu: "8"
+              memory: "32Gi"
+          # Verificação de saúde (liveness probe)
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 9090
+            initialDelaySeconds: 30
+            timeoutSeconds: 30
+          # Verificação de prontidão (readiness probe)
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9090
+            initialDelaySeconds: 30
+            timeoutSeconds: 30
+          # Volumes montados
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+            - name: storage
+              mountPath: /prometheus
+      # Volumes utilizados pelo pod
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config
+        # Volume efêmero para configuração - para produção, use PVC
+        - name: storage
+          hostPath:
+            path: /data/prometheus
+            type: DirectoryOrCreate
+  # VolumeClaimTemplates para provisionamento dinâmico de storage persistente
+  # Para produção com 500+ hosts, descomente e ajuste:
+  # volumeClaimTemplates:
+  #   - metadata:
+  #       name: storage
+  #     spec:
+  #       accessModes: [ "ReadWriteOnce" ]
+  #       storageClassName: monitoring-storage
+  #       resources:
+  #         requests:
+  #           storage: 1Ti  # Ajuste conforme retenção e volume de métricas

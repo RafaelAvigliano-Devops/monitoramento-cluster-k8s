@@ -1,0 +1,49 @@
+# Arquivo: 03-prometheus-service.yaml
+# Propósito: Expor o Prometheus para acesso interno e externo ao cluster
+# Service do tipo ClusterIP para acesso interno e NodePort/LoadBalancer para externo
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: monitoring
+  labels:
+    app: prometheus
+    component: server
+  annotations:
+    # Anotação para integração com Prometheus (auto-discovery)
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9090"
+spec:
+  # ClusterIP para acesso interno do cluster
+  type: ClusterIP
+  ports:
+    - port: 9090
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app: prometheus
+    component: server
+---
+# Service adicional para acesso externo (usar com cuidado em produção)
+# Descomente se precisar de acesso externo via NodePort
+# apiVersion: v1
+# kind: Service
+# metadata:
+#   name: prometheus-nodeport
+#   namespace: monitoring
+#   labels:
+#     app: prometheus
+#     component: server
+# spec:
+#   type: NodePort
+#   ports:
+#     - port: 9090
+#       targetPort: 9090
+#       nodePort: 30090  # Porta no node (30000-32767)
+#       protocol: TCP
+#       name: http
+#   selector:
+#     app: prometheus
+#     component: server

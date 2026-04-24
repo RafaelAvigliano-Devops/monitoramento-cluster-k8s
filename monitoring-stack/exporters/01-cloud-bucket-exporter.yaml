@@ -1,0 +1,227 @@
+# Arquivo: 01-cloud-bucket-exporter.yaml
+# Propósito: Exporters para monitorar Cloud Buckets (S3, GCS, Azure Blob)
+# Estes exporters permitem monitorar uso, disponibilidade e latência de storage cloud
+---
+# 1. AWS S3 Exporter (para buckets AWS)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s3-exporter
+  namespace: monitoring
+  labels:
+    app: s3-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: s3-exporter
+  template:
+    metadata:
+      labels:
+        app: s3-exporter
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9252"
+    spec:
+      containers:
+        - name: s3-exporter
+          # Exporter para S3 (use uma imagem compatível ou crie uma)
+          image: ccoloma/aws-s3-exporter:latest
+          ports:
+            - containerPort: 9252
+              name: metrics
+          env:
+            # Credenciais AWS (use Kubernetes secrets em produção)
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: aws-credentials
+                  key: access-key-id
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: aws-credentials
+                  key: secret-access-key
+            - name: AWS_REGION
+              value: "us-east-1"
+            # Buckets para monitorar (separados por vírgula)
+            - name: S3_BUCKETS
+              value: "bucket-01,bucket-02,bucket-03"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+---
+# Secret para credenciais AWS (crie antes de aplicar)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aws-credentials
+  namespace: monitoring
+type: Opaque
+stringData:
+  access-key-id: "YOUR_AWS_ACCESS_KEY_ID"
+  secret-access-key: "YOUR_AWS_SECRET_ACCESS_KEY"
+---
+# Service para S3 Exporter
+apiVersion: v1
+kind: Service
+metadata:
+  name: s3-exporter
+  namespace: monitoring
+  labels:
+    app: s3-exporter
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9252
+      targetPort: metrics
+      name: metrics
+  selector:
+    app: s3-exporter
+---
+# 2. Google Cloud Storage Exporter (para buckets GCP)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gcs-exporter
+  namespace: monitoring
+  labels:
+    app: gcs-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gcs-exporter
+  template:
+    metadata:
+      labels:
+        app: gcs-exporter
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9253"
+    spec:
+      containers:
+        - name: gcs-exporter
+          # Exporter para GCS
+          image: reganw/gcs-exporter:latest
+          ports:
+            - containerPort: 9253
+              name: metrics
+          env:
+            # Credenciais GCP (use service account key ou workload identity)
+            - name: GOOGLE_APPLICATION_CREDENTIALS
+              value: "/etc/gcp/credentials.json"
+            # Buckets para monitorar
+            - name: GCS_BUCKETS
+              value: "bucket-01,bucket-02"
+          volumeMounts:
+            - name: gcp-creds
+              mountPath: /etc/gcp
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: gcp-creds
+          secret:
+            secretName: gcp-service-account
+---
+# Service para GCS Exporter  
+apiVersion: v1
+kind: Service
+metadata:
+  name: gcs-exporter
+  namespace: monitoring
+  labels:
+    app: gcs-exporter
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9253
+      targetPort: metrics
+      name: metrics
+  selector:
+    app: gcs-exporter
+---
+# 3. Azure Storage Exporter (para Azure Blob Storage)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: azure-storage-exporter
+  namespace: monitoring
+  labels:
+    app: azure-storage-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: azure-storage-exporter
+  template:
+    metadata:
+      labels:
+        app: azure-storage-exporter
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9254"
+    spec:
+      containers:
+        - name: azure-storage-exporter
+          image: scullerr/azure-storage-exporter:latest
+          ports:
+            - containerPort: 9254
+              name: metrics
+          env:
+            - name: AZURE_SUBSCRIPTION_ID
+              valueFrom:
+                secretKeyRef:
+                  name: azure-credentials
+                  key: subscription-id
+            - name: AZURE_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: azure-credentials
+                  key: client-id
+            - name: AZURE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: azure-credentials
+                  key: client-secret
+            - name: AZURE_TENANT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: azure-credentials
+                  key: tenant-id
+            - name: AZURE_STORAGE_ACCOUNTS
+              value: "storageaccount1,storageaccount2"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+---
+# Service para Azure Storage Exporter
+apiVersion: v1
+kind: Service
+metadata:
+  name: azure-storage-exporter
+  namespace: monitoring
+  labels:
+    app: azure-storage-exporter
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9254
+      targetPort: metrics
+      name: metrics
+  selector:
+    app: azure-storage-exporter

@@ -1,0 +1,149 @@
+# Arquivo: 00-zabbix-db.yaml
+# Propósito: Banco de dados PostgreSQL para o Zabbix Server
+# Essencial para armazenar configurações, histórico e métricas de 500+ hosts
+---
+# Secret para senha do banco de dados (use Kubernetes secrets em produção)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: zabbix-db-secret
+  namespace: monitoring
+type: Opaque
+stringData:
+  # Senha para o usuário zabbix (altere em produção)
+  postgres-password: "zabbix_db_password"
+  zabbix-password: "zabbix_password"
+---
+# Service para o banco de dados PostgreSQL
+apiVersion: v1
+kind: Service
+metadata:
+  name: zabbix-db
+  namespace: monitoring
+  labels:
+    app: zabbix
+    component: db
+spec:
+  # Headless service para comunicação direta
+  clusterIP: None
+  ports:
+    - port: 5432
+      targetPort: 5432
+      name: postgres
+  selector:
+    app: zabbix
+    component: db
+---
+# StatefulSet para o PostgreSQL (banco de dados do Zabbix)
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: zabbix-db
+  namespace: monitoring
+  labels:
+    app: zabbix
+    component: db
+spec:
+  # ServiceName para identidade DNS estável
+  serviceName: zabbix-db
+  # Réplicas: 1 para standalone (para HA, use Patroni ou similar)
+  replicas: 1
+  selector:
+    matchLabels:
+      app: zabbix
+      component: db
+  template:
+    metadata:
+      labels:
+        app: zabbix
+        component: db
+    spec:
+      # Contexto de segurança para PostgreSQL
+      securityContext:
+        runAsUser: 70  # postgres user
+        fsGroup: 70
+      containers:
+        - name: postgres
+          # Imagem oficial do PostgreSQL
+          image: postgres:15-alpine
+          ports:
+            - containerPort: 5432
+              name: postgres
+          # Variáveis de ambiente para configuração do Postgres
+          env:
+            - name: POSTGRES_USER
+              value: "postgres"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: zabbix-db-secret
+                  key: postgres-password
+            - name: POSTGRES_DB
+              value: "zabbix"
+            # Configurações para 500+ hosts
+            - name: PGDATA
+              value: "/var/lib/postgresql/data/pgdata"
+          # Recursos para suportar 500+ hosts
+          resources:
+            requests:
+              cpu: "1"
+              memory: "2Gi"
+            limits:
+              cpu: "4"
+              memory: "8Gi"
+          # Verificação de saúde
+          livenessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - postgres
+            initialDelaySeconds: 30
+            timeoutSeconds: 10
+          readinessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - postgres
+            initialDelaySeconds: 10
+            timeoutSeconds: 5
+          # Volumes para dados do banco
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+      # Volumes para armazenamento persistente
+      volumes:
+        - name: postgres-data
+          emptyDir: {}
+          # Para produção, use PVC:
+          # persistentVolumeClaim:
+          #   claimName: zabbix-db-pvc
+  # VolumeClaimTemplates para storage persistente
+  # volumeClaimTemplates:
+  #   - metadata:
+  #       name: postgres-data
+  #     spec:
+  #       accessModes: [ "ReadWriteOnce" ]
+  #       storageClassName: monitoring-storage
+  #       resources:
+  #         requests:
+  #           storage: 200Gi  # Ajuste conforme retenção de dados do Zabbix
+---
+# PVC para banco de dados do Zabbix (500+ hosts)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: zabbix-db-pvc
+  namespace: monitoring
+  labels:
+    app: zabbix
+    component: db
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: monitoring-storage
+  resources:
+    requests:
+      # Armazenamento para histórico de 500+ hosts
+      storage: 200Gi

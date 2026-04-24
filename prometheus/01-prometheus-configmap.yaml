@@ -1,0 +1,173 @@
+# Arquivo: 01-prometheus-configmap.yaml
+# Propósito: Configuração principal do Prometheus para 500+ hosts e monitoramento multi-cluster
+# Define como o Prometheus coleta, armazena e federa métricas de toda a infraestrutura cloud
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+  labels:
+    app: prometheus
+    component: server
+data:
+  prometheus.yml: |
+    # Configuração global do Prometheus
+    global:
+      # Intervalo de coleta padrão (15s é agressivo para 500+ hosts, considere 30s-60s)
+      scrape_interval: 30s
+      # Intervalo de avaliação de regras
+      evaluation_interval: 30s
+      # Timeout para cada scrape (ajuste conforme latência da rede)
+      scrape_timeout: 10s
+      # Rótulos externos para identificar este cluster na federação
+      external_labels:
+        cluster: 'monitoring-cluster-01'
+        region: 'us-east-1'
+        environment: 'production'
+    
+    # Configuração de alertas (Alertmanager)
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets:
+              # Alertmanager será configurado posteriormente
+              - "alertmanager.monitoring.svc:9093"
+    
+    # Regras de alerta e gravação (para reduzir cardinalidade em 500+ hosts)
+    rule_files:
+      - "/etc/prometheus/rules/*.yml"
+    
+    # Configurações de coleta de métricas (scrape configs)
+    scrape_configs:
+      # 1. Métricas do próprio Prometheus
+      - job_name: 'prometheus'
+        static_configs:
+          - targets: ['localhost:9090']
+      
+      # 2. Kubernetes API Server (métricas do plano de controle)
+      - job_name: 'kubernetes-apiservers'
+        kubernetes_sd_configs:
+          - role: endpoints
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          insecure_skip_verify: true
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+            action: keep
+            regex: default;kubernetes;https
+      
+      # 3. Nodes do Kubernetes (kubelet - métricas de cadvisor para containers)
+      - job_name: 'kubernetes-nodes-cadvisor'
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          # Converte endereço do node para métricas cadvisor na porta 10250
+          - action: labelmap
+            regex: __meta_kubernetes_node_label_(.+)
+          - target_label: __address__
+            replacement: kubernetes.default.svc:443
+          - source_labels: [__meta_kubernetes_node_name]
+            regex: (.+)
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/${1}/proxy/metrics/cadvisor
+      
+      # 4. Service Discovery para pods com anotação prometheus.io/scrape=true
+      - job_name: 'kubernetes-pods'
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          # Apenas pods com anotação prometheus.io/scrape=true
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: true
+          # Define porta de métricas a partir da anotação
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            target_label: __address__
+            regex: ([^:]+)(?::\d+)?
+            replacement: $1:${__meta_kubernetes_pod_annotation_prometheus_io_port}
+          # Define caminho de métricas a partir da anotação
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+      
+      # 5. Node Exporter para VMs e hosts físicos (coleta métricas de sistema)
+      - job_name: 'node-exporter-vm'
+        # Configuração estática para VMs externas (adicione os IPs das VMs aqui)
+        static_configs:
+          - targets:
+            # Adicione os IPs/dns das VMs que serão monitoradas
+            # Exemplo: - '10.0.1.10:9100' (onde 9100 é a porta padrão do node-exporter)
+            # Para 500+ hosts, considere usar service discovery ou arquivo de configuração
+            - 'vm-host-01:9100'
+            - 'vm-host-02:9100'
+            # ... adicione mais hosts conforme necessário
+        relabel_configs:
+          # Adiciona label para identificar como VM
+          - source_labels: [__address__]
+            target_label: instance_type
+            replacement: 'vm'
+      
+      # 6. Federação com outros clusters Kubernetes (para monitorar outros clusters K8s)
+      - job_name: 'federate-other-clusters'
+        scrape_interval: 60s
+        honor_labels: true
+        metrics_path: '/federate'
+        params:
+          # Métricas que serão federadas de outros clusters
+          'match[]':
+            - '{job="kubernetes-apiservers"}'
+            - '{job="kubernetes-nodes-cadvisor"}'
+            - '{job="kubernetes-pods"}'
+            - '{__name__=~"kube_.+"}'
+        static_configs:
+          # Adicione os endpoints dos Prometheus de outros clusters
+          # Formato: http://prometheus.external-cluster.svc:9090
+          - targets:
+            - 'http://prometheus-external-cluster-01:9090'
+            - 'http://prometheus-external-cluster-02:9090'
+            # Adicione mais clusters conforme necessário
+      
+      # 7. Cloud Buckets monitoring (usando exporters como AWS S3 Exporter, GCP Storage, etc.)
+      - job_name: 'cloud-buckets'
+        static_configs:
+          - targets:
+            # Exporters para monitorar buckets (S3, GCS, Azure Blob)
+            # Exemplo: 's3-exporter:9252' ou 'gcs-exporter:9253'
+            - 'cloud-buckets-exporter:9252'
+        relabel_configs:
+          - source_labels: [__address__]
+            target_label: monitoring_target
+            replacement: 'cloud-storage'
+      
+      # 8. Docker Daemon monitoring (para hosts Docker standalone)
+      - job_name: 'docker-hosts'
+        static_configs:
+          - targets:
+            # Endpoints do Docker daemon com metricas habilitadas
+            # Formato: tcp://docker-host-ip:9323 (porta de métricas do Docker)
+            - 'docker-host-01:9323'
+            - 'docker-host-02:9323'
+        relabel_configs:
+          - source_labels: [__address__]
+            target_label: instance_type
+            replacement: 'docker'
+      
+      # 9. Zabbix integration (coleta métricas exportadas pelo Zabbix)
+      - job_name: 'zabbix-exported-metrics'
+        static_configs:
+          - targets:
+            # Endpoint do Zabbix com exportador de métricas (zabbix-exporter)
+            - 'zabbix-exporter:10052'
+        relabel_configs:
+          - source_labels: [__address__]
+            target_label: source
+            replacement: 'zabbix'

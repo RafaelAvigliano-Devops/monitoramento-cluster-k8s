@@ -1,0 +1,119 @@
+# Arquivo: 02-zabbix-web.yaml
+# Propósito: Interface web do Zabbix para gerenciamento e visualização
+# Web UI permite configurar hosts, templates, triggers e visualizar dados
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: zabbix-web
+  namespace: monitoring
+  labels:
+    app: zabbix
+    component: web
+spec:
+  # ClusterIP para acesso interno
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 8080
+      name: http
+  selector:
+    app: zabbix
+    component: web
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zabbix-web
+  namespace: monitoring
+  labels:
+    app: zabbix
+    component: web
+spec:
+  replicas: 1  # Para HA, use 2+
+  selector:
+    matchLabels:
+      app: zabbix
+      component: web
+  template:
+    metadata:
+      labels:
+        app: zabbix
+        component: web
+    spec:
+      containers:
+        - name: zabbix-web
+          # Imagem oficial do Zabbix Web com Apache e PostgreSQL support
+          image: zabbix/zabbix-web-apache-pgsql:ubuntu-6.4-latest
+          ports:
+            - containerPort: 8080
+              name: http
+          # Variáveis de ambiente para configuração do Zabbix Web
+          env:
+            - name: ZBX_SERVER_HOST
+              value: "zabbix-server.monitoring.svc"
+            - name: DB_SERVER_HOST
+              value: "zabbix-db.monitoring.svc"
+            - name: POSTGRES_USER
+              value: "postgres"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: zabbix-db-secret
+                  key: postgres-password
+            - name: PGHOST
+              value: "zabbix-db.monitoring.svc"
+            - name: PGUSER
+              value: "postgres"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: zabbix-db-secret
+                  key: postgres-password
+            - name: PGDATABASE
+              value: "zabbix"
+            - name: ZBX_SERVER_ACTIVE
+              value: "zabbix-server.monitoring.svc"
+            # Configurações de tempo limite
+            - name: ZBX_TZ
+              value: "America/Sao_Paulo"
+            - name: PHP_TZ
+              value: "America/Sao_Paulo"
+          # Recursos para web UI
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2"
+              memory: "4Gi"
+          # Verificação de saúde
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 60
+            timeoutSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 30
+            timeoutSeconds: 5
+---
+# Service para acesso via Ingress ou NodePort (opcional)
+# Descomente para acesso externo:
+# apiVersion: v1
+# kind: Service
+# metadata:
+#   name: zabbix-web-nodeport
+#   namespace: monitoring
+# spec:
+#   type: NodePort
+#   ports:
+#     - port: 80
+#       targetPort: 8080
+#       nodePort: 30080
+#   selector:
+#     app: zabbix
+#     component: web

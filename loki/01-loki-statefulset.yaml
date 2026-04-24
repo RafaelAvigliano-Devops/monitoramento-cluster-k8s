@@ -1,0 +1,113 @@
+# Arquivo: 01-loki-statefulset.yaml
+# Propósito: Deployment do Loki para coleta e armazenamento de logs de 500+ hosts
+# StatefulSet garante identidade estável e storage persistente para logs
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: loki
+  namespace: monitoring
+  labels:
+    app: loki
+spec:
+  # ServiceName para identidade DNS estável
+  serviceName: loki
+  # Réplicas: Para 500+ hosts, considere múltiplas réplicas com sharding
+  replicas: 1
+  selector:
+    matchLabels:
+      app: loki
+  template:
+    metadata:
+      labels:
+        app: loki
+      annotations:
+        # Loki não deve ser scraped pelo Prometheus por padrão
+        prometheus.io/scrape: "false"
+    spec:
+      # ServiceAccount para acesso ao Kubernetes API (se necessário)
+      serviceAccountName: prometheus  # Reutiliza SA do Prometheus
+      # Contexto de segurança para rodar como não-root
+      securityContext:
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: loki
+          image: grafana/loki:2.9.2  # Versão estável do Loki
+          imagePullPolicy: IfNotPresent
+          args:
+            - "-config.file=/etc/loki/loki.yaml"
+            # Modo de impressão de configuração (útil para debug)
+            - "-print-config-stderr=true"
+          ports:
+            - containerPort: 3100
+              name: http
+              protocol: TCP
+            - containerPort: 9096
+              name: grpc
+              protocol: TCP
+          # Verificação de saúde
+          livenessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 45
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 45
+            timeoutSeconds: 5
+          # Recursos para 500+ hosts (ajuste conforme volume de logs)
+          resources:
+            requests:
+              cpu: "1"
+              memory: "2Gi"
+            limits:
+              cpu: "4"
+              memory: "8Gi"
+          # Volumes montados
+          volumeMounts:
+            - name: config
+              mountPath: /etc/loki
+            - name: storage
+              mountPath: /loki
+      # Volumes
+      volumes:
+        - name: config
+          configMap:
+            name: loki-config
+        # Volume efêmero - para produção, use PVC
+        - name: storage
+          emptyDir: {}
+          # Para produção com 500+ hosts, descomente:
+          # persistentVolumeClaim:
+          #   claimName: loki-pvc
+  # VolumeClaimTemplates para storage persistente de logs
+  # volumeClaimTemplates:
+  #   - metadata:
+  #       name: storage
+  #     spec:
+  #       accessModes: [ "ReadWriteOnce" ]
+  #       storageClassName: monitoring-storage
+  #       resources:
+  #         requests:
+  #           storage: 500Gi  # Ajuste conforme retenção e volume de logs
+---
+# PVC para armazenamento persistente do Loki (logs de 500+ hosts)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: loki-pvc
+  namespace: monitoring
+  labels:
+    app: loki
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: monitoring-storage
+  resources:
+    requests:
+      # Armazenamento para logs de 30 dias de 500+ hosts
+      storage: 500Gi

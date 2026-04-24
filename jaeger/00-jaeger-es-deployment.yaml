@@ -1,0 +1,127 @@
+# Arquivo: 00-jaeger-es-deployment.yaml
+# Propósito: Elasticsearch como backend de storage para Jaeger (traces de 500+ hosts)
+# Elasticsearch é recomendado para produção com alto volume de traces
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: elasticsearch
+  namespace: monitoring
+  labels:
+    app: elasticsearch
+spec:
+  # ServiceName para identidade DNS estável
+  serviceName: elasticsearch
+  # Réplicas para alta disponibilidade do storage
+  replicas: 1  # Para produção, use 3+ para HA
+  selector:
+    matchLabels:
+      app: elasticsearch
+  template:
+    metadata:
+      labels:
+        app: elasticsearch
+    spec:
+      # Contexto de segurança para Elasticsearch
+      securityContext:
+        fsGroup: 1000
+      initContainers:
+        # Init container para configurar permissões de vm.max_map_count
+        - name: init-sysctl
+          image: busybox:1.36
+          command: ["sysctl", "-w", "vm.max_map_count=262144"]
+          securityContext:
+            privileged: true
+      containers:
+        - name: elasticsearch
+          image: docker.elastic.co/elasticsearch/elasticsearch:7.17.16  # Versão compatível com Jaeger
+          ports:
+            - containerPort: 9200
+              name: http
+            - containerPort: 9300
+              name: transport
+          # Variáveis de ambiente para configuração do ES
+          env:
+            - name: discovery.type
+              value: single-node  # Para produção, remova e configure cluster
+            - name: ES_JAVA_OPTS
+              value: "-Xms2g -Xmx2g"  # Ajuste para 500+ hosts
+            - name: network.host
+              value: "0.0.0.0"
+          # Recursos para armazenamento de traces
+          resources:
+            requests:
+              cpu: "1"
+              memory: "4Gi"
+            limits:
+              cpu: "4"
+              memory: "8Gi"
+          # Verificação de saúde
+          readinessProbe:
+            httpGet:
+              path: /_cluster/health
+              port: 9200
+            initialDelaySeconds: 30
+            timeoutSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /_cluster/health
+              port: 9200
+            initialDelaySeconds: 60
+            timeoutSeconds: 10
+          # Volumes para dados do ES
+          volumeMounts:
+            - name: es-data
+              mountPath: /usr/share/elasticsearch/data
+      # Volumes para ES
+      volumes:
+        - name: es-data
+          emptyDir: {}
+          # Para produção, use PVC:
+          # persistentVolumeClaim:
+          #   claimName: elasticsearch-pvc
+  # VolumeClaimTemplates para storage persistente
+  # volumeClaimTemplates:
+  #   - metadata:
+  #       name: es-data
+  #     spec:
+  #       accessModes: [ "ReadWriteOnce" ]
+  #       storageClassName: monitoring-storage
+  #       resources:
+  #         requests:
+  #           storage: 200Gi  # Ajuste conforme retenção de traces
+---
+# Service para Elasticsearch
+apiVersion: v1
+kind: Service
+metadata:
+  name: elasticsearch
+  namespace: monitoring
+  labels:
+    app: elasticsearch
+spec:
+  clusterIP: None  # Headless service para StatefulSet
+  ports:
+    - port: 9200
+      name: http
+    - port: 9300
+      name: transport
+  selector:
+    app: elasticsearch
+---
+# PVC para Elasticsearch (traces de 500+ hosts)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: elasticsearch-pvc
+  namespace: monitoring
+  labels:
+    app: elasticsearch
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: monitoring-storage
+  resources:
+    requests:
+      # Armazenamento para traces por 7-30 dias
+      storage: 200Gi

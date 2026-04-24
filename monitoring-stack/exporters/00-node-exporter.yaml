@@ -1,0 +1,140 @@
+# Arquivo: 00-node-exporter.yaml
+# Propósito: Node Exporter para coletar métricas de VMs e hosts físicos
+# DaemonSet para coletar CPU, memória, disco, rede de todos os nodes Kubernetes
+# Para VMs externas, instale o node_exporter como um serviço Linux
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-exporter
+  namespace: monitoring
+  labels:
+    app: node-exporter
+spec:
+  selector:
+    matchLabels:
+      app: node-exporter
+  template:
+    metadata:
+      labels:
+        app: node-exporter
+      annotations:
+        # Prometheus irá coletar métricas automaticamente
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9100"
+        prometheus.io/path: "/metrics"
+    spec:
+      # ServiceAccount para acesso (opcional)
+      serviceAccountName: prometheus
+      # Tolerâncias para rodar em todos os nodes (incluindo masters)
+      tolerations:
+        - operator: Exists
+      # Contexto de segurança para leitura de /proc e /sys
+      securityContext:
+        runAsUser: 65534  # nobody
+        fsGroup: 65534
+      hostNetwork: true  # Use rede do host para capturar métricas de rede
+      hostPID: true      # Acesso ao PID do host
+      containers:
+        - name: node-exporter
+          image: prom/node-exporter:v1.6.1  # Versão estável
+          ports:
+            - containerPort: 9100
+              hostPort: 9100  # Expõe no host para acesso externo também
+              protocol: TCP
+              name: metrics
+          # Argumentos para configurar collectors
+          args:
+            - "--path.procfs=/host/proc"
+            - "--path.sysfs=/host/sys"
+            - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|rootfs/var/lib/docker/containers|rootfs/var/lib/docker/overlay2|rootfs/run/docker/netns|rootfs/var/lib/docker/aufs)($$|/)"
+            - "--collector.textfile.directory=/host/metrics"  # Para métricas customizadas
+          # Recursos modestos (roda em cada node)
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+          # Volumes para leitura de métricas do host
+          volumeMounts:
+            - name: proc
+              mountPath: /host/proc
+              readOnly: true
+            - name: sys
+              mountPath: /host/sys
+              readOnly: true
+            - name: rootfs
+              mountPath: /host/rootfs
+              readOnly: true
+            - name: metrics
+              mountPath: /host/metrics
+              readOnly: true
+      # Volumes hostPath para acessar sistema do host
+      volumes:
+        - name: proc
+          hostPath:
+            path: /proc
+        - name: sys
+          hostPath:
+            path: /sys
+        - name: rootfs
+          hostPath:
+            path: /
+        - name: metrics
+          hostPath:
+            path: /metrics
+---
+# Service para acesso interno ao Node Exporter
+apiVersion: v1
+kind: Service
+metadata:
+  name: node-exporter
+  namespace: monitoring
+  labels:
+    app: node-exporter
+spec:
+  # ClusterIP para descoberta pelo Prometheus
+  type: ClusterIP
+  ports:
+    - port: 9100
+      targetPort: 9100
+      name: metrics
+  selector:
+    app: node-exporter
+---
+# Script de instalação para VMs externas (não-Kubernetes)
+# Execute este script como root em cada VM para instalar node_exporter:
+#
+# cat > /tmp/install_node_exporter.sh << 'EOF'
+# #!/bin/bash
+# VERSION="1.6.1"
+# wget https://github.com/prometheus/node_exporter/releases/download/v${VERSION}/node_exporter-${VERSION}.linux-amd64.tar.gz
+# tar xvfz node_exporter-${VERSION}.linux-amd64.tar.gz
+# cd node_exporter-${VERSION}.linux-amd64
+# cp node_exporter /usr/local/bin/
+# 
+# # Criar serviço systemd
+# cat > /etc/systemd/system/node_exporter.service << 'UNIT'
+# [Unit]
+# Description=Node Exporter
+# After=network.target
+# 
+# [Service]
+# User=root
+# Group=root
+# Type=simple
+# ExecStart=/usr/local/bin/node_exporter
+# 
+# [Install]
+# WantedBy=multi-user.target
+# UNIT
+# 
+# systemctl daemon-reload
+# systemctl start node_exporter
+# systemctl enable node_exporter
+# echo "Node Exporter instalado! Acesse http://$(hostname -I | awk '{print $1}'):9100/metrics"
+# EOF
+# chmod +x /tmp/install_node_exporter.sh
+# /tmp/install_node_exporter.sh

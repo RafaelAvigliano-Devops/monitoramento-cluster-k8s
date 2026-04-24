@@ -1,0 +1,52 @@
+# Arquivo: 02-grafana-service.yaml
+# Propósito: Expor o Grafana para acesso interno e externo
+# Service para acesso ao dashboard do Grafana
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: monitoring
+  labels:
+    app: grafana
+  annotations:
+    # Anotação para Prometheus coletar métricas do Grafana
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "3000"
+spec:
+  # ClusterIP para acesso interno
+  type: ClusterIP
+  ports:
+    - port: 3000
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app: grafana
+---
+# Ingress para acesso externo via HTTP/HTTPS (opcional - requer ingress controller)
+# apiVersion: networking.k8s.io/v1
+# kind: Ingress
+# metadata:
+#   name: grafana-ingress
+#   namespace: monitoring
+#   annotations:
+#     # Anotações para seu ingress controller (nginx, traefik, etc.)
+#     nginx.ingress.kubernetes.io/rewrite-target: /
+#     cert-manager.io/cluster-issuer: "letsencrypt-prod"
+# spec:
+#   tls:
+#     - hosts:
+#         - grafana.your-domain.com
+#       secretName: grafana-tls
+#   rules:
+#     - host: grafana.your-domain.com
+#       http:
+#         paths:
+#           - path: /
+#             pathType: Prefix
+#             backend:
+#               service:
+#                 name: grafana
+#                 port:
+#                   number: 3000

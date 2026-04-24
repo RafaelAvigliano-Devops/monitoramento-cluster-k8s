@@ -1,0 +1,138 @@
+# Arquivo: 01-grafana-deployment.yaml
+# Propósito: Deployment do Grafana para visualização de métricas, logs e traces
+# Configurado com plugins para monitoramento cloud, VMs, K8s, Docker e Zabbix
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: monitoring
+  labels:
+    app: grafana
+spec:
+  # Réplicas: Para alta disponibilidade, use 2+ com shared storage
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+      annotations:
+        # Plugins instalados automaticamente via sidecar ou init container
+        checksum/datasources: "${datasources_checksum}"
+    spec:
+      # Inicialização para instalar plugins do Grafana
+      initContainers:
+        - name: grafana-plugins-init
+          image: grafana/grafana:10.2.3
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              # Instala plugins necessários para monitoramento cloud
+              grafana-cli plugins install alexanderzobnin-zabbix-datasource  # Integração Zabbix
+              grafana-cli plugins install grafana-clock-panel                # Painel de relógio
+              grafana-cli plugins install grafana-piechart-panel             # Gráficos de pizza
+              grafana-cli plugins install redis-datasource                   # Redis datasource
+              # Plugin para Kubernetes (opcional)
+              # grafana-cli plugins install grafana-kubernetes-app
+          volumeMounts:
+            - name: grafana-plugins
+              mountPath: /var/lib/grafana/plugins
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+      
+      containers:
+        - name: grafana
+          image: grafana/grafana:10.2.3  # Versão estável do Grafana
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+              protocol: TCP
+              name: http
+          # Recursos para suportar dashboards complexos com 500+ hosts
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2"
+              memory: "4Gi"
+          # Variáveis de ambiente para configuração
+          env:
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: "false"
+            - name: GF_AUTH_BASIC_ENABLED
+              value: "true"
+            - name: GF_DEFAULT_INSTANCE_NAME
+              value: "monitoring-grafana"
+            # Configuração para monitoramento de alta cardinalidade
+            - name: GF_DASHBOARDS_MIN_REFRESH_INTERVAL
+              value: "30s"
+            # Habilitar feature toggles para performance
+            - name: GF_FEATURE_TOGGLES_ENABLE
+              value: "newPanelChromeUV2"
+          # Arquivos de configuração montados
+          volumeMounts:
+            - name: grafana-config
+              mountPath: /etc/grafana/grafana.ini
+              subPath: grafana.ini
+            - name: grafana-datasources
+              mountPath: /etc/grafana/provisioning/datasources
+            - name: grafana-storage
+              mountPath: /var/lib/grafana
+            - name: grafana-plugins
+              mountPath: /var/lib/grafana/plugins
+          # Verificação de saúde
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 60
+            timeoutSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 30
+            timeoutSeconds: 30
+      
+      # Volumes utilizados pelo pod
+      volumes:
+        - name: grafana-config
+          configMap:
+            name: grafana-config
+        - name: grafana-datasources
+          configMap:
+            name: grafana-datasources
+        - name: grafana-storage
+          # Em produção, use PVC para persistência
+          emptyDir: {}
+          # Para produção, descomente:
+          # persistentVolumeClaim:
+          #   claimName: grafana-pvc
+        - name: grafana-plugins
+          emptyDir: {}
+---
+# PVC para armazenamento persistente do Grafana (dashboards, usuários, etc.)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: grafana-pvc
+  namespace: monitoring
+  labels:
+    app: grafana
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: monitoring-storage
+  resources:
+    requests:
+      # Armazenamento para dashboards e configurações
+      storage: 10Gi

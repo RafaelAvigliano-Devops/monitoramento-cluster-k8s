@@ -1,0 +1,17 @@
+# Arquivo: 00-namespace.yaml
+# Propósito: Define o namespace isolado para toda a stack de monitoramento
+# Isolamento de recursos permite melhor gerenciamento, segurança e organização
+# Este namespace agrupa todos os componentes de monitoramento (Prometheus, Grafana, etc.)
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    # Label para identificar que este namespace é de monitoramento
+    name: monitoring
+    # Label padrão do Kubernetes para denotar que este não é um namespace de sistema
+    kubernetes.io/metadata.name: monitoring
+  annotations:
+    # Anotação para documentar a finalidade do namespace
+    description: "Namespace para stack completa de monitoramento: Prometheus, Grafana, Loki, Jaeger, Zabbix"

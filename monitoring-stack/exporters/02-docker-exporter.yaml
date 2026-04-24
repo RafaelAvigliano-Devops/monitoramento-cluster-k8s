@@ -1,0 +1,120 @@
+# Arquivo: 02-docker-exporter.yaml
+# Propósito: Monitorar Docker hosts standalone (fora do Kubernetes)
+# Coleta métricas de containers Docker via Docker API ou cAdvisor
+---
+# Opção 1: cAdvisor para monitorar containers Docker
+apiVersion: apps/v1
+kind: DaemonSet  # Para nodes Docker
+metadata:
+  name: cadvisor
+  namespace: monitoring
+  labels:
+    app: cadvisor
+spec:
+  selector:
+    matchLabels:
+      app: cadvisor
+  template:
+    metadata:
+      labels:
+        app: cadvisor
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+    spec:
+      # Rodar no host network para capturar todos os containers
+      hostNetwork: true
+      containers:
+        - name: cadvisor
+          image: gcr.io/cadvisor/cadvisor:v0.47.2
+          ports:
+            - containerPort: 8080
+              hostPort: 8080
+              name: http
+          # Volumes para acesso ao Docker e sistema
+          volumeMounts:
+            - name: rootfs
+              mountPath: /rootfs
+              readOnly: true
+            - name: var-run
+              mountPath: /var/run
+              readOnly: true
+            - name: sys
+              mountPath: /sys
+              readOnly: true
+            - name: docker
+              mountPath: /var/lib/docker
+              readOnly: true
+            - name: disk
+              mountPath: /dev/disk
+              readOnly: true
+          # Recursos para cAdvisor
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
+          # Verificação de saúde
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 30
+            timeoutSeconds: 10
+      # Volumes hostPath para acesso ao host
+      volumes:
+        - name: rootfs
+          hostPath:
+            path: /
+        - name: var-run
+          hostPath:
+            path: /var/run
+        - name: sys
+          hostPath:
+            path: /sys
+        - name: docker
+          hostPath:
+            path: /var/lib/docker
+        - name: disk
+          hostPath:
+            path: /dev/disk
+---
+# Opção 2: Docker Exporter via node-exporter (métricas textfile)
+# Para Docker hosts externos, adicione ao prometheus.yml:
+# - job_name: 'docker-hosts'
+#   static_configs:
+#     - targets: 
+#       - 'docker-host-01:9323'  # Docker metric port
+#       - 'docker-host-02:9323'
+#   relabel_configs:
+#     - source_labels: [__address__]
+#       target_label: instance_type
+#       replacement: 'docker'
+---
+# Script para habilitar métricas no Docker daemon (execute em cada Docker host)
+# cat > /etc/docker/daemon.json << 'EOF'
+# {
+#   "metrics-addr": "0.0.0.0:9323",
+#   "experimental": true
+# }
+# EOF
+# systemctl restart docker
+# echo "Docker metrics habilitado em :9323"
+---
+# Service para cAdvisor (se rodar dentro do K8s)
+apiVersion: v1
+kind: Service
+metadata:
+  name: cadvisor
+  namespace: monitoring
+  labels:
+    app: cadvisor
+spec:
+  clusterIP: None
+  ports:
+    - port: 8080
+      name: http
+  selector:
+    app: cadvisor

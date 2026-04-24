@@ -1,0 +1,113 @@
+# Arquivo: 00-loki-configmap.yaml
+# Propósito: Configuração do Loki para agregação de logs de 500+ hosts
+# Loki é otimizado para armazenamento eficiente de logs estruturados (JSON)
+# Integra-se com Promtail/Prometheus para coleta de logs de pods, VMs e containers
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki-config
+  namespace: monitoring
+  labels:
+    app: loki
+data:
+  loki.yaml: |
+    # Configuração do Loki para alto volume de logs (500+ hosts)
+    auth_enabled: false
+    
+    # Configuração do servidor HTTP
+    server:
+      http_listen_port: 3100
+      grpc_listen_port: 9096
+      # Tempo de timeout para requisições
+      http_server_read_timeout: 30s
+      http_server_write_timeout: 30s
+    
+    # Configuração do ingester (recebe logs e os escreve no storage)
+    ingester:
+      # Tempo que o ingester mantém dados na memória antes de flush para disco
+      lifecycler:
+        address: 127.0.0.1
+        ring:
+          kvstore:
+            store: inmemory
+          replication_factor: 1
+        # Tempo para considerar um ingester como unhealthy
+        final_sleep: 0s
+        num_tokens: 512
+      # Chunks em memória antes de serem gravados
+      chunk_idle_period: 30m
+      chunk_block_size: 262144
+      chunk_target_size: 1536000
+      # Comprimento máximo de chunk
+      chunk_encoding: snappy
+      # Tempo máximo que um chunk fica no ingester
+      max_chunk_age: 2h
+      # Para 500+ hosts, ajuste estes valores conforme volume de logs
+    
+    # Schema da tabela (configuração de armazenamento)
+    schema_config:
+      configs:
+        - from: 2024-01-01
+          store: boltdb-shipper
+          object_store: filesystem
+          schema: v12
+          index:
+            prefix: index_
+            period: 24h
+    
+    # Configuração de armazenamento (filesystem para simplicidade - use S3/GCS para produção)
+    storage_config:
+      boltdb_shipper:
+        active_index_directory: /loki/index
+        cache_location: /loki/boltdb-cache
+        shared_store: filesystem
+      filesystem:
+        directory: /loki/chunks
+    
+    # Configuração de compactação de logs
+    compactor:
+      working_directory: /loki/compactor
+      shared_store: filesystem
+      compaction_interval: 10m
+      retention_enabled: true
+      # Retenção de logs (30 dias para 500+ hosts)
+      retention_delete_delay: 2h
+      delete_request_cancel_period: 30m
+    
+    # Limites de requisição e ingestão
+    limits_config:
+      # Tamanho máximo de um request de push (aprox. 10MB)
+      enforce_metric_name: false
+      reject_old_samples: true
+      reject_old_samples_max_age: 168h
+      # Limite de taxa de ingestão por usuário (bytes por segundo)
+      ingestion_rate_mb: 16
+      # Número máximo de séries por usuário
+      max_entries_limit_per_query: 5000
+      # Limite de streams por usuário (ajuste para 500+ hosts)
+      max_streams_per_user: 10000
+      # Retenção global de logs (30 dias)
+      retention_period: 720h
+    
+    # Configuração do chunk store
+    chunk_store_config:
+      max_look_back_period: 0s
+    
+    # Configuração da tabela de período
+    table_manager:
+      retention_deletes_enabled: true
+      retention_period: 720h
+    
+    # Configuração para coleta de logs via Promtail (daemonset)
+    ruler:
+      storage:
+        type: local
+        local:
+          directory: /loki/rules
+      rule_path: /loki/rules-temp
+      alertmanager_url: http://alertmanager.monitoring.svc:9093
+      ring:
+        kvstore:
+          store: inmemory
+      enable_api: true

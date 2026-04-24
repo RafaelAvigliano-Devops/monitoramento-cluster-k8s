@@ -1,0 +1,142 @@
+# Arquivo: 00-grafana-configmap.yaml
+# Propósito: Configuração do Grafana com datasources pré-configurados para cloud monitoring
+# Inclui Prometheus, Loki, Jaeger, Zabbix e plugins para monitorar VMs, Buckets, K8s e Docker
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-datasources
+  namespace: monitoring
+  labels:
+    app: grafana
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    # Lista de datasources configurados automaticamente no startup do Grafana
+    datasources:
+      # 1. Prometheus - Métricas principais para 500+ hosts
+      - name: Prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus.monitoring.svc:9090
+        isDefault: true
+        editable: true
+        jsonData:
+          # Suprime mensagens de erro de alerta
+          alertmanagerUid: alertmanager
+          # Timeout para queries (ajuste para 500+ hosts)
+          timeInterval: "30s"
+          # Adiciona labels customizadas para identificar fonte
+          customQueryParameters: "cluster=monitoring-cluster-01"
+      
+      # 2. Loki - Agregação de logs centralizados
+      - name: Loki
+        type: loki
+        access: proxy
+        url: http://loki.monitoring.svc:3100
+        editable: true
+        jsonData:
+          # Timeout para queries de logs
+          maxLines: 1000
+          # Configuração para visualização de logs estruturados
+          derivedFields:
+            - datasourceUid: Jaeger
+              matcherRegex: "traceID=\"(\\w+)\""
+              name: TraceID
+              url: "$${__value.raw}"
+      
+      # 3. Jaeger - Distributed Tracing para monitoramento de requisições
+      - name: Jaeger
+        type: jaeger
+        access: proxy
+        url: http://jaeger-query.monitoring.svc:16686
+        editable: true
+        jsonData:
+          # Traces por segundo (ajuste conforme volume)
+          tracesToLogs: 
+            datasourceUid: Loki
+            tags: ["traceID"]
+      
+      # 4. Zabbix - Monitoramento de infraestrutura legacy (VMs, redes, etc.)
+      - name: Zabbix
+        type: alexanderzobnin-zabbix-datasource
+        access: proxy
+        url: http://zabbix-web.monitoring.svc:80
+        editable: true
+        jsonData:
+          # Configuração para integração Zabbix
+          trends: true
+          dbConnection: true
+          timeout: "30s"
+        secureJsonData:
+          # Credenciais do Zabbix (use Kubernetes secrets em produção)
+          password: "zabbix"
+      
+      # 5. CloudWatch - Para monitorar recursos AWS (opcional)
+      # - name: CloudWatch
+      #   type: cloudwatch
+      #   jsonData:
+      #     defaultRegion: us-east-1
+      #     authType: default
+      
+      # 6. Google Cloud Monitoring (opcional)
+      # - name: GCP-Monitoring
+      #   type: stackdriver
+      #   jsonData:
+      #     projectName: "your-gcp-project"
+      #     authenticationType: "jwt"
+---
+# ConfigMap para configuração do Grafana (grafana.ini)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-config
+  namespace: monitoring
+  labels:
+    app: grafana
+data:
+  grafana.ini: |
+    [server]
+    # URL base do Grafana
+    root_url = http://grafana.monitoring.svc:3000
+    # Modo de servidor
+    serve_from_sub_path = false
+    
+    [database]
+    # Usar SQLite para simplicidade (em produção, considere PostgreSQL)
+    type = sqlite3
+    path = /var/lib/grafana/grafana.db
+    
+    [security]
+    # Admin password (use Kubernetes secrets em produção)
+    admin_user = admin
+    admin_password = admin
+    # Chave de segurança para cookies
+    secret_key = SW2YcwTFCOjbvNoF3JprsLGz
+    
+    [auth.anonymous]
+    # Desabilitar acesso anônimo em produção
+    enabled = false
+    
+    [analytics]
+    # Desabilitar relatórios de uso
+    reporting_enabled = false
+    check_for_updates = false
+    
+    [users]
+    # Permitir criação de usuários
+    allow_sign_up = false
+    allow_org_create = false
+    
+    [alerting]
+    # Habilitar alertas
+    enabled = true
+    
+    [panels]
+    # Habilitar painéis de tempo
+    enable_alpha = false
+    
+    [plugins]
+    # Plugins pré-instalados para monitoramento cloud
+    # Zabbix plugin, Kubernetes plugin, etc.
+    allow_loading_unsigned_plugins = alexanderzobnin-zabbix-datasource

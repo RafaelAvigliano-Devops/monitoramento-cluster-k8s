@@ -1,0 +1,125 @@
+# Arquivo: 03-k8s-federation.yaml
+# Propósito: Configuração para federar múltiplos clusters Kubernetes
+# Permite monitorar outros clusters K8s a partir deste cluster central
+# Essencial para monitorar 500+ hosts distribuídos em múltiplos clusters
+---
+# ConfigMap com configuração de federação para o Prometheus
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-federation-config
+  namespace: monitoring
+  labels:
+    app: prometheus
+data:
+  federation.md: |
+    # Guia de Federação de Clusters Kubernetes
+    
+    ## Visão Geral
+    A federação permite que este cluster central colete métricas de outros clusters Prometheus.
+    
+    ## Arquitetura
+    Cluster Central (este) ← Federação ← Cluster Externo 1 (Prometheus)
+                                     ← Cluster Externo 2 (Prometheus)
+                                     ← Cluster Externo N (Prometheus)
+    
+    ## Configuração nos Clusters Externos
+    
+    ### 1. No cluster externo, configure o Prometheus para permitir federação:
+    # Adicione ao prometheus.yml do cluster externo:
+    # scrape_configs:
+    #   - job_name: 'federate'
+    #     scrape_interval: 60s
+    #     honor_labels: true
+    #     metrics_path: '/federate'
+    #     params:
+    #       'match[]':
+    #         - '{job="kubernetes-apiservers"}'
+    #         - '{job="kubernetes-nodes-cadvisor"}'
+    #         - '{job="kubernetes-pods"}'
+    #         - '{__name__=~"kube_.+"}'
+    
+    ### 2. Exponha o Prometheus do cluster externo:
+    # Opção A: Ingress
+    # apiVersion: networking.k8s.io/v1
+    # kind: Ingress
+    # metadata:
+    #   name: prometheus-federation
+    #   namespace: monitoring
+    # spec:
+    #   rules:
+    #     - host: prometheus-external-01.your-domain.com
+    #       http:
+    #         paths:
+    #           - path: /
+    #             pathType: Prefix
+    #             backend:
+    #               service:
+    #                 name: prometheus
+    #                 port:
+    #                   number: 9090
+    
+    # Opção B: Service com NodePort (mais simples para federação)
+    # kubectl patch svc prometheus -n monitoring -p '{"spec":{"type":"NodePort","ports":[{"port":9090,"nodePort":30090}]}'
+    
+    ### 3. No cluster central (este), adicione ao prometheus.yml:
+    # - job_name: 'federate-cluster-01'
+    #   scrape_interval: 60s
+    #   honor_labels: true
+    #   metrics_path: '/federate'
+    #   params:
+    #     'match[]':
+    #       - '{job="kubernetes-apiservers"}'
+    #       - '{job="kubernetes-nodes-cadvisor"}'
+    #       - '{job="kubernetes-pods"}'
+    #   static_configs:
+    #     - targets:
+    #       - 'prometheus-external-01.your-domain.com:9090'
+    #       # OU IP do node: http://NODE_IP:30090
+  
+  # Script para descobrir automaticamente clusters via Service Discovery
+  discover-clusters.sh: |
+    #!/bin/bash
+    # Script para adicionar clusters dinamicamente ao Prometheus
+    # Use com cuidado em produção (prefira configuração estática)
+    
+    PROMETHEUS_CONFIG="/etc/prometheus/prometheus.yml"
+    CLUSTER_ENDPOINTS_FILE="/etc/prometheus/cluster_endpoints.txt"
+    
+    # Exemplo de cluster_endpoints.txt:
+    # cluster-01|http://prometheus-cluster-01:9090
+    # cluster-02|http://prometheus-cluster-02:9090
+    
+    if [ ! -f "$CLUSTER_ENDPOINTS_FILE" ]; then
+      echo "Arquivo de endpoints não encontrado: $CLUSTER_ENDPOINTS_FILE"
+      exit 1
+    fi
+    
+    # Backup da configuração atual
+    cp $PROMETHEUS_CONFIG ${PROMETHEUS_CONFIG}.backup
+    
+    # Adiciona federação para cada cluster no arquivo
+    while IFS='|' read -r cluster_name endpoint; do
+      echo "Adicionando cluster: $cluster_name ($endpoint)"
+      # Aqui você implementaria a lógica para adicionar ao prometheus.yml
+      # Recomenda-se usar yq ou promtool para validar a configuração
+    done < "$CLUSTER_ENDPOINTS_FILE"
+    
+    # Recarrega configuração do Prometheus
+    curl -X POST http://localhost:9090/-/reload
+  
+  # Configuração de federação via file_sd (Service Discovery baseado em arquivo)
+  federation-sd.yml: |
+    # Arquivo para Prometheus file_sd_config (descoberta baseada em arquivo)
+    # Salve como /etc/prometheus/federation_targets.yml
+    - targets:
+      - "prometheus-cluster-01:9090"
+      labels:
+        cluster: "cluster-01"
+        region: "us-east-1"
+    - targets:
+      - "prometheus-cluster-02:9090"
+      labels:
+        cluster: "cluster-02"
+        region: "eu-west-1"
+    # Adicione mais clusters conforme necessário

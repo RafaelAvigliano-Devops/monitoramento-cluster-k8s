@@ -1,0 +1,26 @@
+# Arquivo: storage-class.yaml
+# Propósito: Define StorageClass para provisionamento dinâmico de volumes persistentes
+# Essencial para armazenar dados de métricas, logs e traces de 500+ hosts
+# Usa provisionador padrão do cluster (ajuste conforme seu provedor cloud: aws-ebs, gce-pd, azure-disk)
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: monitoring-storage
+  namespace: monitoring
+  # Anotação para tornar esta a StorageClass padrão do cluster
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "false"
+provisioner: kubernetes.io/aws-ebs  # Altere para: gce-pd (GCP), azure-disk (Azure), ou provisionador do seu cluster
+parameters:
+  # Tipo de volume: gp3 para AWS (SSD), pd-ssd para GCP, Premium_LRS para Azure
+  type: gp3
+  # Definir throughput em MB/s (ajuste conforme necessidade de 500+ hosts)
+  iops: "10000"
+  throughput: "400"
+  # Política de retenção: Retain garante que dados não sejam perdidos ao deletar PVC
+  reclaimPolicy: Retain
+  # Volume Binding Mode: Immediate para criar volume assim que PVC é criado
+  volumeBindingMode: Immediate
+  # Permitir expansão do volume sem downtime
+  allowVolumeExpansion: true

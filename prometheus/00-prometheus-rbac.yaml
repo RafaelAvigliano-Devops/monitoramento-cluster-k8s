@@ -1,0 +1,56 @@
+# Arquivo: 00-prometheus-rbac.yaml
+# Propósito: Define permissões RBAC (Role-Based Access Control) para o Prometheus
+# Necessário para que o Prometheus possa descobrir e monitorar recursos do Kubernetes
+# Em um cluster com 500+ hosts, o Prometheus precisa de acesso amplo para serviços e pods
+---
+# ServiceAccount: Identidade usada pelo Prometheus para acessar a API do Kubernetes
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  namespace: monitoring
+  labels:
+    app: prometheus
+    component: server
+---
+# ClusterRole: Define permissões em nível de cluster para o Prometheus
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: prometheus
+  labels:
+    app: prometheus
+    component: server
+rules:
+  # Permite ao Prometheus ler todos os recursos, serviços, endpoints, pods e nós
+  - apiGroups: [""]
+    resources: ["nodes", "nodes/metrics", "services", "endpoints", "pods", "ingresses"]
+    verbs: ["get", "list", "watch"]
+  # Permite ler configurações de deployments e statefulsets (para monitoramento de aplicações)
+  - apiGroups: ["extensions", "apps"]
+    resources: ["deployments", "replicasets", "daemonsets", "statefulsets"]
+    verbs: ["get", "list", "watch"]
+  # Necessário para rastrear grupos de endpoints (usado em service discovery)
+  - apiGroups: [""]
+    resources: ["groups"]
+    verbs: ["get", "list", "watch"]
+  # Permite ao Prometheus ler métricas de nodes via /metrics
+  - nonResourceURLs: ["/metrics"]
+    verbs: ["get"]
+---
+# ClusterRoleBinding: Associa a ClusterRole ao ServiceAccount
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: prometheus
+  labels:
+    app: prometheus
+    component: server
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: prometheus
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: monitoring

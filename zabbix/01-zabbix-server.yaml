@@ -1,0 +1,146 @@
+# Arquivo: 01-zabbix-server.yaml
+# Propósito: Zabbix Server para monitoramento de infraestrutura (VMs, redes, etc.)
+# Zabbix é essencial para monitorar hosts não-Kubernetes (VMs, bare-metal, network gear)
+# Configurado para suportar 500+ hosts com ajustes de performance
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: zabbix-server
+  namespace: monitoring
+  labels:
+    app: zabbix
+    component: server
+spec:
+  # ClusterIP para acesso interno
+  type: ClusterIP
+  ports:
+    - port: 10051
+      targetPort: 10051
+      name: trapper
+      protocol: TCP
+    - port: 10052
+      targetPort: 10052
+      name: exporter
+      protocol: TCP
+  selector:
+    app: zabbix
+    component: server
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zabbix-server
+  namespace: monitoring
+  labels:
+    app: zabbix
+    component: server
+spec:
+  # Réplicas: Zabbix Server standalone (para HA, use múltiplos com DB compartilhado)
+  replicas: 1
+  selector:
+    matchLabels:
+      app: zabbix
+      component: server
+  template:
+    metadata:
+      labels:
+        app: zabbix
+        component: server
+    spec:
+      # Zabbix Server precisa de privilégios para alguns monitoramentos
+      securityContext:
+        runAsUser: 0  # Root para algumas verificações (ajuste conforme necessidade)
+      containers:
+        - name: zabbix-server
+          # Imagem oficial do Zabbix Server com PostgreSQL
+          image: zabbix/zabbix-server-pgsql:ubuntu-6.4-latest
+          ports:
+            - containerPort: 10051
+              name: trapper
+            - containerPort: 10052
+              name: exporter
+          # Variáveis de ambiente para configuração do Zabbix Server
+          env:
+            - name: DB_SERVER_HOST
+              value: "zabbix-db.monitoring.svc"
+            - name: POSTGRES_USER
+              value: "postgres"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: zabbix-db-secret
+                  key: postgres-password
+            - name: PGHOST
+              value: "zabbix-db.monitoring.svc"
+            - name: PGUSER
+              value: "postgres"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: zabbix-db-secret
+                  key: postgres-password
+            - name: PGDATABASE
+              value: "zabbix"
+            - name: ZBX_DEBUGLEVEL
+              value: "3"  # Nível de debug (0-5, 3 é info)
+            # Configurações críticas para 500+ hosts
+            - name: ZBX_CACHESIZE
+              value: "1024M"  # Cache para configurações (ajuste para 500+ hosts)
+            - name: ZBX_HISTORYCACHESIZE
+              value: "2048M"  # Cache para histórico
+            - name: ZBX_HISTORYINDEXCACHESIZE
+              value: "1024M"  # Cache para índice de histórico
+            - name: ZBX_TRENDCACHESIZE
+              value: "512M"   # Cache para tendências
+            - name: ZBX_VALUECACHESIZE
+              value: "1024M"  # Cache para valores de itens
+            - name: ZBX_TIMEOUT
+              value: "30"     # Timeout para checks
+            - name: ZBX_UNREACHABLEPERIOD
+              value: "120"    # Período para hosts inalcançáveis
+            - name: ZBX_UNREACHABLEDELAY
+              value: "15"     # Delay para retry de hosts inalcançáveis
+            # Habilitar exporter para Prometheus coletar métricas do Zabbix
+            - name: ZBX_EXPORTFILESIZE
+              value: "512M"
+          # Recursos para suportar 500+ hosts
+          resources:
+            requests:
+              cpu: "2"
+              memory: "8Gi"
+            limits:
+              cpu: "8"
+              memory: "16Gi"
+          # Verificação de saúde
+          livenessProbe:
+            tcpSocket:
+              port: 10051
+            initialDelaySeconds: 60
+            timeoutSeconds: 10
+          readinessProbe:
+            tcpSocket:
+              port: 10051
+            initialDelaySeconds: 30
+            timeoutSeconds: 5
+          # Volumes para configurações e alertscripts
+          volumeMounts:
+            - name: zabbix-server-data
+              mountPath: /var/lib/zabbix
+            - name: zabbix-alertscripts
+              mountPath: /usr/lib/zabbix/alertscripts
+            - name: zabbix-externalscripts
+              mountPath: /usr/lib/zabbix/externalscripts
+      # Volumes para Zabbix Server
+      volumes:
+        - name: zabbix-server-data
+          emptyDir: {}
+          # Para produção, use PVC para persistência de dados do Zabbix
+        - name: zabbix-alertscripts
+          emptyDir: {}
+        - name: zabbix-externalscripts
+          emptyDir: {}
+---
+# Service para exportar métricas do Zabbix para Prometheus
+# Endpoint: http://zabbix-server:10052/metrics
+# O Prometheus pode coletar estas métricas (configurado no prometheus.yml)

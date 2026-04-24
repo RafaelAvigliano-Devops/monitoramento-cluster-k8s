@@ -1,0 +1,135 @@
+# Arquivo: 03-zabbix-agent-config.yaml
+# Propósito: Configuração para Zabbix Agents monitorarem VMs e Docker hosts
+# Agents devem ser instalados em cada VM/Docker host para monitoramento ativo
+# Para 500+ hosts, use Zabbix Active Checks para reduzir carga no server
+---
+# ConfigMap com configuração base do Zabbix Agent (para templates)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: zabbix-agent-config
+  namespace: monitoring
+  labels:
+    app: zabbix
+    component: agent-config
+data:
+  zabbix_agentd.conf: |
+    # Configuração do Zabbix Agent 2 (versão moderna)
+    # Servidor Zabbix (passivo)
+    Server=zabbix-server.monitoring.svc
+    # Servidor para checks ativos (recomendado para 500+ hosts)
+    ServerActive=zabbix-server.monitoring.svc:10051
+    # Hostname (deve ser único para cada host)
+    Hostname=Zabbix Agent
+    
+    # Configurações de performance para 500+ hosts
+    # Número de processos poller (aumente para mais hosts)
+    StartPollers=20
+    StartPollersUnreachable=10
+    # Processos para checks ativos
+    StartActiveAgents=10
+    # Processos para listeners (passivo)
+    StartListeners=10
+    # Tamanho do cache de configuração
+    CacheSize=512M
+    # Cache para buffers de histórico
+    HistoryCacheSize=256M
+    # Cache para buffers de tendências
+    TrendCacheSize=128M
+    # Timeout para conexões
+    Timeout=30
+    
+    # Configurações de log
+    LogType=file
+    LogFile=/var/log/zabbix/zabbix_agentd.log
+    DebugLevel=3
+    LogFileSize=50
+    
+    # Configurações de controle
+    # Habilitar remote commands
+    EnableRemoteCommands=1
+    # Permitir refresh de dados ativos
+    RefreshActiveChecks=120
+    # Buffer para mensagens
+    BufferSend=5
+    BufferSize=1000
+    
+    # Monitoramento de containers Docker (se aplicável)
+    # Plugins do Zabbix Agent 2 para Docker
+    Plugins.Docker.Endpoint=unix:///var/run/docker.sock
+    Plugins.Docker.Include=Y
+    Plugins.Docker.UnsafeUserParameters=Y
+    
+    # Configurações para monitoramento de VM (CPU, memória, disco, rede)
+    # UserParameter customizados podem ser adicionados aqui
+    # Exemplo para monitorar uso de disco:
+    # UserParameter=vm.disk.usage[*],df -h $1 | awk 'NR==2 {print $$5}' | sed 's/%//'
+  
+  # Script de instalação para VMs (executar em cada VM)
+  install-agent.sh: |
+    #!/bin/bash
+    # Script para instalar e configurar Zabbix Agent em VMs (Ubuntu/Debian)
+    # Execute este script como root em cada VM a ser monitorada
+    
+    # Configurações - ALTERE CONFORME SEU AMBIENTE
+    ZABBIX_SERVER_IP="zabbix-server.monitoring.svc"  # Ou IP do cluster K8s
+    HOSTNAME=$(hostname)
+    ZABBIX_VERSION="6.4"
+    
+    echo "Instalando Zabbix Agent 2 em $HOSTNAME..."
+    
+    # Adicionar repositório Zabbix
+    wget https://repo.zabbix.com/zabbix/${ZABBIX_VERSION}/ubuntu/pool/main/z/zabbix-release/zabbix-release_${ZABBIX_VERSION}-1+ubuntu$(lsb_release -rs)_all.deb
+    dpkg -i zabbix-release_${ZABBIX_VERSION}-1+ubuntu$(lsb_release -rs)_all.deb
+    rm zabbix-release_${ZABBIX_VERSION}-1+ubuntu$(lsb_release -rs)_all.deb
+    apt update
+    
+    # Instalar Zabbix Agent 2
+    apt install -y zabbix-agent2
+    
+    # Configurar Zabbix Agent
+    cat > /etc/zabbix/zabbix_agent2.conf << EOF
+    Server=${ZABBIX_SERVER_IP}
+    ServerActive=${ZABBIX_SERVER_IP}:10051
+    Hostname=${HOSTNAME}
+    StartPollers=10
+    CacheSize=256M
+    Timeout=30
+    ControlSocket=/tmp/agent.sock
+    EOF
+    
+    # Configurar para monitorar Docker (se instalado)
+    if [ -S /var/run/docker.sock ]; then
+      echo "Plugins.Docker.Endpoint=unix:///var/run/docker.sock" >> /etc/zabbix/zabbix_agent2.conf
+    fi
+    
+    # Iniciar e habilitar serviço
+    systemctl restart zabbix-agent2
+    systemctl enable zabbix-agent2
+    
+    echo "Zabbix Agent 2 instalado e configurado em $HOSTNAME"
+    echo "Lembre-se de criar o host no Zabbix Web UI: http://zabbix-web.monitoring.svc"
+  
+  # Comandos para Docker hosts
+  docker-compose.yml: |
+    # Docker Compose para rodar Zabbix Agent em Docker hosts
+    version: '3.8'
+    services:
+      zabbix-agent:
+        image: zabbix/zabbix-agent2:ubuntu-6.4-latest
+        container_name: zabbix-agent
+        environment:
+          - ZBX_HOSTNAME=docker-host-01  # Altere para nome único
+          - ZBX_SERVER_HOST=zabbix-server.monitoring.svc
+          - ZBX_SERVER_ACTIVE=zabbix-server.monitoring.svc:10051
+          - ZBX_PASSIVE_ALLOW=true
+          - ZBX_ACTIVE_ALLOW=true
+        volumes:
+          - /var/run/docker.sock:/var/run/docker.sock:ro
+          - /sys/fs/cgroup:/sys/fs/cgroup:ro
+          - /proc:/host/proc:ro
+          - /sys:/host/sys:ro
+          - /:/host/rootfs:ro
+        privileged: true
+        network_mode: "host"  # Use rede do host para simplicidade
+        restart: unless-stopped

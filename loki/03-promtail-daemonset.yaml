@@ -1,0 +1,185 @@
+# Arquivo: 03-promtail-daemonset.yaml
+# Propósito: Promtail coleta logs de todos os nodes e pods para o Loki
+# DaemonSet garante que uma instância rode em cada node do cluster
+# Essencial para coletar logs de 500+ hosts distribuídos
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: promtail
+  namespace: monitoring
+  labels:
+    app: promtail
+spec:
+  selector:
+    matchLabels:
+      app: promtail
+  template:
+    metadata:
+      labels:
+        app: promtail
+      annotations:
+        # Promtail não deve ser scraped pelo Prometheus
+        prometheus.io/scrape: "false"
+    spec:
+      # ServiceAccount para ler pods e namespaces
+      serviceAccountName: prometheus
+      # Tolerâncias para rodar em todos os nodes (incluindo masters)
+      tolerations:
+        - operator: Exists
+      # Contexto de segurança para leitura de logs
+      securityContext:
+        runAsUser: 0  # Root para ler arquivos de log
+        fsGroup: 0
+      containers:
+        - name: promtail
+          image: grafana/promtail:2.9.2  # Mesma versão do Loki
+          imagePullPolicy: IfNotPresent
+          args:
+            - "-config.file=/etc/promtail/promtail.yaml"
+            - "-client.url=http://loki.monitoring.svc:3100/loki/api/v1/push"
+          # Recursos para coleta de logs de múltiplos pods por node
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          # Volumes montados para ler logs e configuração
+          volumeMounts:
+            - name: config
+              mountPath: /etc/promtail
+            - name: run
+              mountPath: /run/promtail
+              readOnly: true
+            - name: docker
+              mountPath: /var/lib/docker/containers
+              readOnly: true
+            - name: pods
+              mountPath: /var/log/pods
+              readOnly: true
+            - name: containers
+              mountPath: /var/log/containers
+              readOnly: true
+      # Volumes para acesso aos logs do host
+      volumes:
+        - name: config
+          configMap:
+            name: promtail-config
+        - name: run
+          hostPath:
+            path: /run/promtail
+            type: DirectoryOrCreate
+        - name: docker
+          hostPath:
+            path: /var/lib/docker/containers
+            type: Directory
+        - name: pods
+          hostPath:
+            path: /var/log/pods
+            type: Directory
+        - name: containers
+          hostPath:
+            path: /var/log/containers
+            type: Directory
+---
+# ConfigMap para configuração do Promtail
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: promtail-config
+  namespace: monitoring
+  labels:
+    app: promtail
+data:
+  promtail.yaml: |
+    # Configuração do Promtail para coleta de logs
+    server:
+      http_listen_port: 9080
+      grpc_listen_port: 0
+    
+    # Posição dos arquivos lidos (para retomar leitura após restart)
+    positions:
+      filename: /run/promtail/positions.yaml
+    
+    # Cliente para enviar logs ao Loki
+    clients:
+      - url: http://loki.monitoring.svc:3100/loki/api/v1/push
+        # Timeout para envio de logs
+        timeout: 10s
+        # Retry em caso de falha
+        backoff_config:
+          min_period: 500ms
+          max_period: 5m
+          max_retries: 10
+    
+    # Limites de coleta
+    limits_config:
+      # Tamanho máximo de um chunk de log
+      chunksize: 1048576  # 1MB
+      # Número máximo de streams por usuário
+      max_streams: 10000
+      # Limite de taxa de ingestão
+      rate_limit: 10000
+    
+    # Scrape configs: De onde coletar logs
+    scrape_configs:
+      # 1. Coleta de logs de containers via Docker (se usar Docker runtime)
+      - job_name: docker
+        docker_sd_configs:
+          - host: unix:///var/run/docker.sock
+        relabel_configs:
+          - source_labels: [__meta_docker_container_name]
+            regex: '/(.*)'
+            target_label: container
+          - source_labels: [__meta_docker_container_log_stream]
+            target_label: stream
+  
+      # 2. Coleta de logs de pods Kubernetes (principal para K8s)
+      - job_name: kubernetes-pods
+        kubernetes_sd_configs:
+          - role: pod
+        # Filtra pods que têm anotação para coleta de logs
+        relabel_configs:
+          # Mantém apenas pods com anotação promtail.io/scrape=true
+          - source_labels: [__meta_kubernetes_pod_annotation_promtail_io_scrape]
+            action: keep
+            regex: true
+          # Extrai nome do container
+          - source_labels: [__meta_kubernetes_pod_container_name]
+            target_label: container
+          # Extrai namespace
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          # Extrai nome do pod
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+          # Extrai labels do pod como labels do Loki
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            target_label: app
+          # Adiciona cluster label para identificação
+          - target_label: cluster
+            replacement: 'monitoring-cluster-01'
+      
+      # 3. Coleta de logs de containers via /var/log/containers (symlinks)
+      - job_name: containers
+        static_configs:
+          - targets:
+              - localhost
+            labels:
+              job: containerlogs
+              __path__: /var/log/containers/*.log
+        pipeline_stages:
+          # Extrai labels dos nomes de arquivos de log do Kubernetes
+          - regex:
+              expression: '/var/log/containers/(?P<namespace>[^_]+)_(?P<pod>[^_]+)_(?P<container>[^-]+)-'
+          - labels:
+              namespace:
+              pod:
+              container:
+      
+      # 4. Para VMs externas: Use um Promtail sidecar ou envie logs via syslog/API
+      # Este Promtail coleta apenas logs de containers Kubernetes
+      # Para VMs, configure o Promtail nas VMs para enviar ao Loki via:
+      # promtail --client.url=http://loki.monitoring.svc:3100/loki/api/v1/push
